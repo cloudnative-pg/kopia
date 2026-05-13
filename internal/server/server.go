@@ -864,6 +864,7 @@ type Options struct {
 	PasswordPersist          passwordpersist.Strategy
 	AuthCookieSigningKey     string
 	LogRequests              bool
+	LogSessionErrors         bool
 	UIUser                   string // name of the user allowed to access the UI API
 	UIPreferencesFile        string // name of the JSON file storing UI preferences
 	ServerControlUser        string // name of the user allowed to access the server control API
@@ -1152,7 +1153,8 @@ func New(ctx context.Context, options *Options) (*Server, error) {
 
 	s.parallelSnapshotsChanged = sync.NewCond(&s.parallelSnapshotsMutex)
 	s.grpc = reposerver.New(s, reposerver.Options{
-		MaxConcurrency: options.MaxConcurrency,
+		MaxConcurrency:   options.MaxConcurrency,
+		LogSessionErrors: options.LogSessionErrors,
 	})
 
 	return s, nil

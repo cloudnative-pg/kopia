@@ -50,7 +50,8 @@ type Provider interface {
 
 // Options encompasses the gRPC server options.
 type Options struct {
-	MaxConcurrency int // 0 => 2 * runtime.NumCPU()
+	MaxConcurrency   int  // 0 => 2 * runtime.NumCPU()
+	LogSessionErrors bool // log error responses sent to clients during sessions
 }
 
 // Server implements the gRPC repository service.
@@ -688,6 +689,30 @@ func (s *Server) RegisterGRPCHandlers(r grpc.ServiceRegistrar) {
 	grpcapi.RegisterKopiaRepositoryServer(r, s)
 }
 
+// errorLoggingStream wraps a grpc.ServerStream to log error responses
+// before they are sent to the client.
+type errorLoggingStream struct {
+	grpc.ServerStream
+}
+
+func (s *errorLoggingStream) SendMsg(m any) error {
+	if resp, ok := m.(*grpcapi.SessionResponse); ok {
+		if errResp := resp.GetError(); errResp != nil {
+			userLog(s.Context()).Errorf("session error response: %v (code: %v)", errResp.GetMessage(), errResp.GetCode())
+		}
+	}
+
+	return s.ServerStream.SendMsg(m) //nolint:wrapcheck
+}
+
+// sessionErrorLogInterceptor returns a gRPC stream interceptor that logs
+// error responses sent through the Session streaming RPC.
+func sessionErrorLogInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, &errorLoggingStream{ServerStream: ss})
+	}
+}
+
 // GRPCRouterHandler returns HTTP handler that supports GRPC services and
 // routes non-GRPC calls to the provided handler.
 func (s *Server) GRPCRouterHandler(handler http.Handler) http.Handler {
@@ -695,10 +720,16 @@ func (s *Server) GRPCRouterHandler(handler http.Handler) http.Handler {
 	defer s.grpcMutex.Unlock()
 
 	if s.grpcServer == nil {
-		s.grpcServer = grpc.NewServer(
+		opts := []grpc.ServerOption{
 			grpc.MaxSendMsgSize(repo.MaxGRPCMessageSize),
 			grpc.MaxRecvMsgSize(repo.MaxGRPCMessageSize),
-		)
+		}
+
+		if s.options.LogSessionErrors {
+			opts = append(opts, grpc.StreamInterceptor(sessionErrorLogInterceptor()))
+		}
+
+		s.grpcServer = grpc.NewServer(opts...)
 
 		s.RegisterGRPCHandlers(s.grpcServer)
 	}
