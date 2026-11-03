@@ -353,6 +353,7 @@ func newStorage(ctx context.Context, opt *Options) (*s3Storage, error) {
 				SignerType:      credentials.SignatureV4,
 			},
 			&credentials.EnvAWS{},
+			&credentials.FileAWSCredentials{},
 			&credentials.IAM{
 				Client: &http.Client{
 					Transport: http.DefaultTransport,
