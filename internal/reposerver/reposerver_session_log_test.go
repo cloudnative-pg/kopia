@@ -1,4 +1,4 @@
-package server
+package reposerver
 
 import (
 	"bytes"
@@ -14,14 +14,14 @@ import (
 
 type fakeStream struct {
 	grpc.ServerStream
-	ctx  context.Context
+	ctx  context.Context //nolint:containedctx
 	sent []any
 }
 
-func (f *fakeStream) Context() context.Context { return f.ctx }
-func (f *fakeStream) SendMsg(m any) error       { f.sent = append(f.sent, m); return nil }
-func (f *fakeStream) RecvMsg(any) error          { return nil }
-func (f *fakeStream) SetHeader(metadata.MD) error { return nil }
+func (f *fakeStream) Context() context.Context     { return f.ctx }
+func (f *fakeStream) SendMsg(m any) error          { f.sent = append(f.sent, m); return nil }
+func (f *fakeStream) RecvMsg(any) error            { return nil }
+func (f *fakeStream) SetHeader(metadata.MD) error  { return nil }
 func (f *fakeStream) SendHeader(metadata.MD) error { return nil }
 func (f *fakeStream) SetTrailer(metadata.MD)       {}
 
@@ -60,6 +60,7 @@ func TestErrorLoggingStream_SendMsg(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
+
 			ctx := logging.WithLogger(context.Background(), logging.ToWriter(&buf))
 
 			fake := &fakeStream{ctx: ctx}
@@ -87,6 +88,7 @@ func TestErrorLoggingStream_SendMsg(t *testing.T) {
 
 func TestSessionErrorLogInterceptor(t *testing.T) {
 	var buf bytes.Buffer
+
 	ctx := logging.WithLogger(context.Background(), logging.ToWriter(&buf))
 
 	fake := &fakeStream{ctx: ctx}
@@ -96,6 +98,7 @@ func TestSessionErrorLogInterceptor(t *testing.T) {
 
 	err := interceptor(nil, fake, nil, func(_ any, ss grpc.ServerStream) error {
 		handlerStream = ss
+
 		return ss.SendMsg(&grpcapi.SessionResponse{
 			Response: &grpcapi.SessionResponse_Error{
 				Error: &grpcapi.ErrorResponse{
@@ -105,7 +108,6 @@ func TestSessionErrorLogInterceptor(t *testing.T) {
 			},
 		})
 	})
-
 	if err != nil {
 		t.Fatalf("interceptor returned unexpected error: %v", err)
 	}

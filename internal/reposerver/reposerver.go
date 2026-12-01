@@ -1,4 +1,5 @@
-package server
+// Package reposerver implements the gRPC repository server.
+package reposerver
 
 import (
 	"context"
@@ -25,25 +26,62 @@ import (
 	"github.com/kopia/kopia/internal/grpcapi"
 	"github.com/kopia/kopia/notification"
 	"github.com/kopia/kopia/notification/notifydata"
+	"github.com/kopia/kopia/notification/notifytemplate"
 	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/compression"
 	"github.com/kopia/kopia/repo/content"
+	"github.com/kopia/kopia/repo/logging"
 	"github.com/kopia/kopia/repo/manifest"
 	"github.com/kopia/kopia/repo/object"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
 )
 
-type grpcServerState struct {
-	sendMutex sync.RWMutex
+var userLog = logging.Module("kopia/reposerver")
 
+// Provider is the small surface the gRPC server needs from its host.
+type Provider interface {
+	Repository() repo.Repository // may return nil when disconnected
+	Authenticator() auth.Authenticator
+	Authorizer() auth.Authorizer
+	NotificationTemplateOptions() notifytemplate.Options
+}
+
+// Options encompasses the gRPC server options.
+type Options struct {
+	MaxConcurrency   int  // 0 => 2 * runtime.NumCPU()
+	LogSessionErrors bool // log error responses sent to clients during sessions
+}
+
+// Server implements the gRPC repository service.
+type Server struct {
 	grpcapi.UnimplementedKopiaRepositoryServer
+
+	provider Provider
+	options  Options
+
+	sendMutex sync.RWMutex
 
 	sem *semaphore.Weighted
 
 	// GRPC server instance for graceful shutdown
 	grpcServer *grpc.Server
 	grpcMutex  sync.RWMutex
+}
+
+// New creates a new gRPC repository server.
+func New(p Provider, opt Options) *Server {
+	maxConcurrency := opt.MaxConcurrency
+	if maxConcurrency == 0 {
+		maxConcurrency = 2 * runtime.NumCPU() //nolint:mnd
+	}
+
+	return &Server{
+		provider: p,
+		options:  opt,
+		sem:      semaphore.NewWeighted(int64(maxConcurrency)),
+	}
 }
 
 // send sends the provided session response with the provided request ID.
@@ -70,7 +108,7 @@ func (s *Server) authenticateGRPCSession(ctx context.Context, rep repo.Repositor
 		username := u[0] + "@" + h[0]
 		password := p[0]
 
-		if s.authenticator.IsValid(ctx, rep, username, password) {
+		if s.provider.Authenticator().IsValid(ctx, rep, username, password) {
 			return username, nil
 		}
 
@@ -84,10 +122,7 @@ func (s *Server) authenticateGRPCSession(ctx context.Context, rep repo.Repositor
 func (s *Server) Session(srv grpcapi.KopiaRepository_SessionServer) error {
 	ctx := srv.Context()
 
-	s.serverMutex.RLock()
-	dr, ok := s.rep.(repo.DirectRepository)
-	s.serverMutex.RUnlock()
-
+	dr, ok := s.provider.Repository().(repo.DirectRepository)
 	if !ok {
 		return status.Errorf(codes.Unavailable, "not connected to a direct repository")
 	}
@@ -100,7 +135,7 @@ func (s *Server) Session(srv grpcapi.KopiaRepository_SessionServer) error {
 		return err
 	}
 
-	authz := s.authorizer.Authorize(ctx, dr, usernameAtHostname)
+	authz := s.provider.Authorizer().Authorize(ctx, dr, usernameAtHostname)
 	if authz == nil {
 		authz = auth.NoAccess()
 	}
@@ -204,6 +239,9 @@ func (s *Server) handleSessionRequest(ctx context.Context, dw repo.DirectReposit
 
 	case *grpcapi.SessionRequest_SendNotification:
 		respond(s.handleSendNotificationRequest(ctx, dw, authz, inner.SendNotification))
+
+	case *grpcapi.SessionRequest_GetCapacity:
+		respond(s.handleGetCapacityRequest(ctx, dw, authz, inner.GetCapacity))
 
 	case *grpcapi.SessionRequest_InitializeSession:
 		respond(errorResponse(errors.New("InitializeSession must be the first request in a session")))
@@ -521,13 +559,38 @@ func (s *Server) handleSendNotificationRequest(ctx context.Context, rep repo.Rep
 		req.GetTemplateName(),
 		eventArgs,
 		notification.Severity(req.GetSeverity()),
-		s.options.NotifyTemplateOptions); err != nil {
+		s.provider.NotificationTemplateOptions()); err != nil {
 		return errorResponse(err)
 	}
 
 	return &grpcapi.SessionResponse{
 		Response: &grpcapi.SessionResponse_SendNotification{
 			SendNotification: &grpcapi.SendNotificationResponse{},
+		},
+	}
+}
+
+func (s *Server) handleGetCapacityRequest(ctx context.Context, dw repo.DirectRepositoryWriter, authz auth.AuthorizationInfo, _ *grpcapi.GetCapacityRequest) *grpcapi.SessionResponse {
+	ctx, span := tracer.Start(ctx, "GRPCSession.GetCapacity")
+	defer span.End()
+
+	if authz.ContentAccessLevel() < auth.AccessLevelRead {
+		return accessDeniedResponse()
+	}
+
+	capacity, err := dw.BlobVolume().GetCapacity(ctx)
+	if err != nil {
+		return errorResponse(err)
+	}
+
+	return &grpcapi.SessionResponse{
+		Response: &grpcapi.SessionResponse_GetCapacity{
+			GetCapacity: &grpcapi.GetCapacityResponse{
+				Capacity: &grpcapi.Capacity{
+					SizeB: capacity.SizeB,
+					FreeB: capacity.FreeB,
+				},
+			},
 		},
 	}
 }
@@ -553,6 +616,8 @@ func errorResponse(err error) *grpcapi.SessionResponse {
 		errorCode = grpcapi.ErrorResponse_MANIFEST_NOT_FOUND
 	case errors.Is(err, object.ErrObjectNotFound):
 		errorCode = grpcapi.ErrorResponse_OBJECT_NOT_FOUND
+	case errors.Is(err, blob.ErrNotAVolume):
+		errorCode = grpcapi.ErrorResponse_NOT_A_VOLUME
 	default:
 		errorCode = grpcapi.ErrorResponse_UNKNOWN_ERROR
 	}
@@ -624,16 +689,6 @@ func (s *Server) RegisterGRPCHandlers(r grpc.ServiceRegistrar) {
 	grpcapi.RegisterKopiaRepositoryServer(r, s)
 }
 
-func makeGRPCServerState(maxConcurrency int) grpcServerState {
-	if maxConcurrency == 0 {
-		maxConcurrency = 2 * runtime.NumCPU() //nolint:mnd
-	}
-
-	return grpcServerState{
-		sem: semaphore.NewWeighted(int64(maxConcurrency)),
-	}
-}
-
 // errorLoggingStream wraps a grpc.ServerStream to log error responses
 // before they are sent to the client.
 type errorLoggingStream struct {
@@ -647,6 +702,7 @@ func (s *errorLoggingStream) SendMsg(m any) error {
 		}
 	}
 
+	//nolint:wrapcheck // pass gRPC status errors through unchanged
 	return s.ServerStream.SendMsg(m)
 }
 

@@ -5,6 +5,11 @@ updates:
     open-pull-requests-limit: 5
     schedule:
       interval: weekly
+      day: sunday
+      # UTC
+      time: "12:17"
+    allow:
+      - dependency-type: "all"
     cooldown:
       default-days: 4
     ignore:
@@ -37,7 +42,7 @@ updates:
       github-actions:
         patterns:
         - "actions/*"
-        - "github/codeql-action"
+        - "github/codeql-action/*"
       docker:
         patterns:
         - "docker/*"
@@ -51,5 +56,15 @@ updates:
       # create once-per-week PR for all KopiaUI dependency bumps, that usually includes
       # electron, electron-builder, etc.
       kopia-ui-npm-dependencies:
+        patterns:
+        - "*"
+  - package-ecosystem: docker
+    directory: "/tools/docker/"
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 4
+    groups:
+      all:
         patterns:
         - "*"

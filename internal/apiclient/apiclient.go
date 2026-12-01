@@ -222,8 +222,14 @@ func NewKopiaAPIClient(options Options) (*KopiaAPIClient, error) {
 
 	transport := http.DefaultTransport
 
-	if options.TrustedServerCertificateFingerprint != "" {
-		transport = tlsutil.TransportTrustingSingleCertificate(options.TrustedServerCertificateFingerprint)
+	// override transport which trusts only one certificate
+	if f := options.TrustedServerCertificateFingerprint; f != "" {
+		tr, err := tlsutil.TransportTrustingSingleCertificate(f)
+		if err != nil {
+			return nil, errors.Wrap(err, "unable to create transport")
+		}
+
+		transport = tr
 	} else if len(options.TrustedServerCACertificate) > 0 {
 		t, err := tlsutil.TransportTrustingCA(options.TrustedServerCACertificate)
 		if err != nil {
@@ -294,11 +300,11 @@ func (t loggingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	dur := timer.Elapsed()
 
 	if err != nil {
-		log(req.Context()).Debugf("%v %v took %v and failed with %v", req.Method, req.URL, dur, err)
+		log(req.Context()).Debugw("request failed", "method", req.Method, "url", req.URL, "duration", dur, "error", err)
 		return nil, errors.Wrap(err, "round-trip error")
 	}
 
-	log(req.Context()).Debugf("%v %v took %v and returned %v", req.Method, req.URL, dur, resp.Status)
+	log(req.Context()).Debugw("request completed", "method", req.Method, "url", req.URL, "duration", dur, "status", resp.Status)
 
 	return resp, nil
 }

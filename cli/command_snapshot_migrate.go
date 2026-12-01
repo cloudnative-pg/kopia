@@ -22,7 +22,7 @@ type commandSnapshotMigrate struct {
 	migratePolicies          bool
 	migrateOverwritePolicies bool
 	migrateLatestOnly        bool
-	migrateParallel          int
+	migrateParallel          uint
 	migrateTags              []string
 	migrateMatchTags         []string
 	matchTags                map[string]string
@@ -37,14 +37,14 @@ func (c *commandSnapshotMigrate) setup(svc advancedAppServices, parent commandPa
 	cmd.Flag("source-config", "Configuration file for the source repository").Required().ExistingFileVar(&c.migrateSourceConfig)
 	cmd.Flag("sources", "List of sources to migrate").StringsVar(&c.migrateSources)
 	cmd.Flag("all", "Migrate all sources").BoolVar(&c.migrateAll)
-	cmd.Flag("policies", "Migrate policies too").Default("true").BoolVar(&c.migratePolicies)
+	cmd.Flag("policies", "Migrate policies too").Default(trueStr).BoolVar(&c.migratePolicies)
 	cmd.Flag("overwrite-policies", "Overwrite policies").BoolVar(&c.migrateOverwritePolicies)
 	cmd.Flag("latest-only", "Only migrate the latest snapshot").BoolVar(&c.migrateLatestOnly)
-	cmd.Flag("parallel", "Number of sources to migrate in parallel").Default("1").IntVar(&c.migrateParallel)
+	cmd.Flag("parallel", "Number of sources to migrate in parallel").Default("1").UintVar(&c.migrateParallel)
 	cmd.Flag("apply-ignore-rules", "When migrating also apply current ignore rules").BoolVar(&c.applyIgnoreRules)
 	cmd.Flag("tags", "List of tags to be migrated").StringsVar(&c.migrateTags)
 	cmd.Flag("match-tags", "Only migrate snapshots having all these tags. Must be provided in the <key>:<value> format.").StringsVar(&c.migrateMatchTags)
-	cmd.Action(svc.repositoryWriterAction(c.run))
+	cmd.Action(svc.repositoryWriterActionWithMaintenance(c.run))
 
 	c.svc = svc
 	c.out.setup(svc)
